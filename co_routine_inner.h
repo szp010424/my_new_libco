@@ -29,6 +29,7 @@ struct stCoSpec_t
 
 struct stStackMem_t
 {
+	//表示占用这个栈空间的是哪个协程？
 	stCoRoutine_t* occupy_co;
 	int stack_size;
 	char* stack_bp; //stack_buffer + stack_size
@@ -39,8 +40,11 @@ struct stStackMem_t
 struct stShareStack_t
 {
 	unsigned int alloc_idx;
+	// 栈内存的大小
 	int stack_size;
+	// 栈的数量
 	int count;
+	//保存着若干个栈的指针
 	stStackMem_t** stack_array;
 };
 
@@ -66,11 +70,11 @@ struct stCoRoutine_t
 
 
 	//save satck buffer while confilct on same stack_buffer;
-	char* stack_sp; 
+	char* stack_sp; //栈顶指针
 	unsigned int save_size;
 	char* save_buffer;
 
-	stCoSpec_t aSpec[1024];
+	stCoSpec_t aSpec[1024];//类似线程局部变量
 
 };
 

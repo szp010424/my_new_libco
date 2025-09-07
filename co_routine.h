@@ -27,7 +27,7 @@
 
 struct stCoRoutine_t;
 struct stShareStack_t;
-
+//协程的配置的结构体，包含的协程栈的大小以及是否要共享栈
 struct stCoRoutineAttr_t
 {
 	int stack_size;
@@ -58,7 +58,7 @@ int		co_poll( stCoEpoll_t *ctx,struct pollfd fds[], nfds_t nfds, int timeout_ms 
 void 	co_eventloop( stCoEpoll_t *ctx,pfn_co_eventloop_t pfn,void *arg );
 
 //3.specific
-
+//协程局部变量
 int 	co_setspecific( pthread_key_t key, const void *value );
 void *	co_getspecific( pthread_key_t key );
 
@@ -67,12 +67,13 @@ void *	co_getspecific( pthread_key_t key );
 stCoEpoll_t * 	co_get_epoll_ct(); //ct = current thread
 
 //5.hook syscall ( poll/read/write/recv/send/recvfrom/sendto )
-
+//一种钩子，允许程序拦截并修改系统调用的行为，在这里就是将阻塞的系统调用转化为非阻塞操作
 void 	co_enable_hook_sys();  
 void 	co_disable_hook_sys();  
 bool 	co_is_enable_sys_hook();
 
 //6.sync
+//协程间同步方式--条件变量
 struct stCoCond_t;
 
 stCoCond_t *co_cond_alloc();
@@ -86,6 +87,7 @@ int co_cond_timedwait( stCoCond_t *,int timeout_ms );
 stShareStack_t* co_alloc_sharestack(int iCount, int iStackSize);
 
 //8.init envlist for hook get/set env
+//防止出错的一些措施
 void co_set_env_list( const char *name[],size_t cnt);
 
 void co_log_err( const char *fmt,... );

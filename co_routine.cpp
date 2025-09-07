@@ -48,14 +48,18 @@ using namespace std;
 stCoRoutine_t *GetCurrCo( stCoRoutineEnv_t *env );
 struct stCoEpoll_t;
 
+//我觉得这个是控制这个线程的协程运行环境的吧
 struct stCoRoutineEnv_t
 {
+	//维护一个调用栈的数组，最大128个
 	stCoRoutine_t *pCallStack[ 128 ];
 	int iCallStackSize;
 	stCoEpoll_t *pEpoll;
 
 	//for copy stack log lastco and nextco
+	//下一个要使用的协程
 	stCoRoutine_t* pending_co;
+	//当前占用的协程
 	stCoRoutine_t* occupy_co;
 };
 //int socket(int domain, int type, int protocol);
@@ -266,6 +270,7 @@ void inline Join( TLink*apLink,TLink *apOther )
 }
 
 /////////////////for copy stack //////////////////////////
+//分配一个独享的栈内存
 stStackMem_t* co_alloc_stackmem(unsigned int stack_size)
 {
 	stStackMem_t* stack_mem = (stStackMem_t*)malloc(sizeof(stStackMem_t));
@@ -276,6 +281,7 @@ stStackMem_t* co_alloc_stackmem(unsigned int stack_size)
 	return stack_mem;
 }
 
+//开辟一个共享栈内存，以供一些协程进行使用
 stShareStack_t* co_alloc_sharestack(int count, int stack_size)
 {
 	stShareStack_t* share_stack = (stShareStack_t*)malloc(sizeof(stShareStack_t));
@@ -293,6 +299,7 @@ stShareStack_t* co_alloc_sharestack(int count, int stack_size)
 	return share_stack;
 }
 
+//有若干个栈，循环拿出来用。这样多个协程会分配给多个不同的内存。进而降低竞争
 static stStackMem_t* co_get_stackmem(stShareStack_t* share_stack)
 {
 	if (!share_stack)
@@ -341,7 +348,7 @@ struct stTimeoutItem_t
 	OnPreparePfn_t pfnPrepare;
 	OnProcessPfn_t pfnProcess;
 
-	void *pArg; // routine 
+	void *pArg; // routine 协程
 	bool bTimeout;
 };
 struct stTimeoutItemLink_t
@@ -350,13 +357,15 @@ struct stTimeoutItemLink_t
 	stTimeoutItem_t *tail;
 
 };
+
+//时间轮
 struct stTimeout_t
 {
 	stTimeoutItemLink_t *pItems;
-	int iItemSize;
+	int iItemSize;//时间轮数组的大小，决定了时间轮的精度和范围
 
 	unsigned long long ullStart;
-	long long llStartIdx;
+	long long llStartIdx;//基准起始槽位，用于计算超时项目应该放入哪个槽位
 };
 stTimeout_t *AllocTimeout( int iSize )
 {
@@ -409,7 +418,9 @@ int AddTimeout( stTimeout_t *apTimeout,stTimeoutItem_t *apItem ,unsigned long lo
 	AddTail( apTimeout->pItems + ( apTimeout->llStartIdx + diff ) % apTimeout->iItemSize , apItem );
 
 	return 0;
-}
+}、
+
+//时间轮中所有的超时任务放到了apResult中，之后进行处理
 inline void TakeAllTimeout( stTimeout_t *apTimeout,unsigned long long allNow,stTimeoutItemLink_t *apResult )
 {
 	if( apTimeout->ullStart == 0 )
@@ -438,8 +449,6 @@ inline void TakeAllTimeout( stTimeout_t *apTimeout,unsigned long long allNow,stT
 	}
 	apTimeout->ullStart = allNow;
 	apTimeout->llStartIdx += cnt - 1;
-
-
 }
 static int CoRoutineFunc( stCoRoutine_t *co,void * )
 {
@@ -457,7 +466,7 @@ static int CoRoutineFunc( stCoRoutine_t *co,void * )
 }
 
 
-
+//新建一个新协程的环境
 struct stCoRoutine_t *co_create_env( stCoRoutineEnv_t * env, const stCoRoutineAttr_t* attr,
 		pfn_co_routine_t pfn,void *arg )
 {
@@ -475,7 +484,8 @@ struct stCoRoutine_t *co_create_env( stCoRoutineEnv_t * env, const stCoRoutineAt
 	{
 		at.stack_size = 1024 * 1024 * 8;
 	}
-
+//如果说栈的大小不是4K的整数倍，则向上取整
+//这种办法是先取并集，判断后边的三位有没有数字，有的话，就不是4k的整数倍
 	if( at.stack_size & 0xFFF ) 
 	{
 		at.stack_size &= ~0xFFF;
@@ -518,6 +528,7 @@ struct stCoRoutine_t *co_create_env( stCoRoutineEnv_t * env, const stCoRoutineAt
 	return lp;
 }
 
+//创建协程。结果存放在ppco中。协程指针的指针。pp
 int co_create( stCoRoutine_t **ppco,const stCoRoutineAttr_t *attr,pfn_co_routine_t pfn,void *arg )
 {
 	if( !co_get_curr_thread_env() ) 
@@ -528,6 +539,9 @@ int co_create( stCoRoutine_t **ppco,const stCoRoutineAttr_t *attr,pfn_co_routine
 	*ppco = co;
 	return 0;
 }
+
+//释放协程。如果不是共享存储栈，就直接free对应的内存就可以。
+//否则就释放对应的内存，并把对应的共享存储栈放下。
 void co_free( stCoRoutine_t *co )
 {
     if (!co->cIsShareStack) 
@@ -548,6 +562,7 @@ void co_free( stCoRoutine_t *co )
 
     free( co );
 }
+//我觉得是为了统一接口，release内部调用的是free。
 void co_release( stCoRoutine_t *co )
 {
     co_free( co );
@@ -555,6 +570,7 @@ void co_release( stCoRoutine_t *co )
 
 void co_swap(stCoRoutine_t* curr, stCoRoutine_t* pending_co);
 
+//这里不太理解，如果a->b->c->d->a。这种调用顺序会发生什么呢？
 void co_resume( stCoRoutine_t *co )
 {
 	stCoRoutineEnv_t *env = co->env;
@@ -594,6 +610,12 @@ void co_reset(stCoRoutine_t * co)
         co->stack_mem->occupy_co = NULL;
 }
 
+
+//有这么三种接口，是因为有不同的应用场景。
+//1.co_yield_env()是可以根据环境进行切换的，是最底层的一种切换方式
+//2.co_yield_ct()是co_yield_env()的封装，根据当前线程的协程环境进行切换
+//3.co_yield()是co_yield_env()的封装，根据协程进行切换
+//让出当前的协程，返回上一个栈的位置。
 void co_yield_env( stCoRoutineEnv_t *env )
 {
 	
@@ -615,6 +637,8 @@ void co_yield( stCoRoutine_t *co )
 	co_yield_env( co->env );
 }
 
+//将当前共享栈使用的栈进行保存。
+//保存到了每个协程的save_buffer中，如果之后恢复的话，就会将这个save_buffer放到栈中。
 void save_stack_buffer(stCoRoutine_t* occupy_co)
 {
 	///copy out
@@ -632,6 +656,7 @@ void save_stack_buffer(stCoRoutine_t* occupy_co)
 	memcpy(occupy_co->save_buffer, occupy_co->stack_sp, len);
 }
 
+//TODO 核心逻辑，需要理解
 void co_swap(stCoRoutine_t* curr, stCoRoutine_t* pending_co)
 {
  	stCoRoutineEnv_t* env = co_get_curr_thread_env();
@@ -654,6 +679,7 @@ void co_swap(stCoRoutine_t* curr, stCoRoutine_t* pending_co)
 		pending_co->stack_mem->occupy_co = pending_co;
 
 		env->occupy_co = occupy_co;
+		// 如果有其他协程正在使用这个共享栈，则保存它的栈内容
 		if (occupy_co && occupy_co != pending_co)
 		{
 			save_stack_buffer(occupy_co);
@@ -662,12 +688,15 @@ void co_swap(stCoRoutine_t* curr, stCoRoutine_t* pending_co)
 
 	//swap context
 	coctx_swap(&(curr->ctx),&(pending_co->ctx) );
-
+	// 执行真正的上下文切换，包括寄存器、程序计数器这些东西。
+	//这个时候已经开始去执行新的协程了。
+	// 之后的逻辑就是协程切换回来了，开始运行之后的逻辑，比如切回之前的协程
+	//其实没有看明白
 	//stack buffer may be overwrite, so get again;
 	stCoRoutineEnv_t* curr_env = co_get_curr_thread_env();
 	stCoRoutine_t* update_occupy_co =  curr_env->occupy_co;
 	stCoRoutine_t* update_pending_co = curr_env->pending_co;
-	
+	//协程执行完毕切换回来之后，将目标协程的栈覆盖到当前的共享栈上。
 	if (update_occupy_co && update_pending_co && update_occupy_co != update_pending_co)
 	{
 		//resume stack buffer
@@ -679,7 +708,7 @@ void co_swap(stCoRoutine_t* curr, stCoRoutine_t* pending_co)
 }
 
 
-
+//这个函数是做了一种libco化的poll，为了提升原本poll的效率
 //int poll(struct pollfd fds[], nfds_t nfds, int timeout);
 // { fd,events,revents }
 struct stPollItem_t ;
@@ -690,6 +719,7 @@ struct stPoll_t : public stTimeoutItem_t
 
 	stPollItem_t *pPollItems;
 
+	//标志当前协程有没有从超时时间队列中移除
 	int iAllEventDetach;
 
 	int iEpollFd;
@@ -698,6 +728,7 @@ struct stPoll_t : public stTimeoutItem_t
 
 
 };
+//epoll内部的描述符，管理着当前是哪个pollfd以及所属stPoll_t
 struct stPollItem_t : public stTimeoutItem_t
 {
 	struct pollfd *pSelf;
@@ -725,6 +756,7 @@ static uint32_t PollEvent2Epoll( short events )
 	if( events & POLLWRNORM ) e |= EPOLLWRNORM;
 	return e;
 }
+//将poll的一些返回状态转移到一个新的结果e中，从而返回到上层中进行处理
 static short EpollEvent2Poll( uint32_t events )
 {
 	short e = 0;	
@@ -737,8 +769,12 @@ static short EpollEvent2Poll( uint32_t events )
 	return e;
 }
 
+//每个线程的独有的环境
 static __thread stCoRoutineEnv_t* gCoEnvPerThread = NULL;
 
+//理论上是一个初始化当前线程的一个环境？？全局的环境
+//整个系统都是用的这个环境，就是协程初始化的一种设置吧。
+//比如有没有共享栈什么的
 void co_init_curr_thread_env()
 {
 	gCoEnvPerThread = (stCoRoutineEnv_t*)calloc( 1, sizeof(stCoRoutineEnv_t) );
@@ -763,12 +799,15 @@ stCoRoutineEnv_t *co_get_curr_thread_env()
 	return gCoEnvPerThread;
 }
 
+//从定时器这个地方找到对应的协程，然后唤醒
+//在任务超时或者说epoll检测到io的时候触发
 void OnPollProcessEvent( stTimeoutItem_t * ap )
 {
 	stCoRoutine_t *co = (stCoRoutine_t*)ap->pArg;
 	co_resume( co );
 }
 
+//epoll时间被检测到的时候调用，事件准备的回调函数
 void OnPollPreparePfn( stTimeoutItem_t * ap,struct epoll_event &e,stTimeoutItemLink_t *active )
 {
 	stPollItem_t *lp = (stPollItem_t *)ap;
@@ -777,7 +816,8 @@ void OnPollPreparePfn( stTimeoutItem_t * ap,struct epoll_event &e,stTimeoutItemL
 
 	stPoll_t *pPoll = lp->pPoll;
 	pPoll->iRaiseCnt++;
-
+//将待处理的事件加入到就绪队列中 
+//就类似于epoll的红黑树和就绪任务队列的关系
 	if( !pPoll->iAllEventDetach )
 	{
 		pPoll->iAllEventDetach = 1;
@@ -792,6 +832,7 @@ void OnPollPreparePfn( stTimeoutItem_t * ap,struct epoll_event &e,stTimeoutItemL
 
 void co_eventloop( stCoEpoll_t *ctx,pfn_co_eventloop_t pfn,void *arg )
 {
+	//如果结果结构是空的，就开辟一个新的内存来存放
 	if( !ctx->result )
 	{
 		ctx->result =  co_epoll_res_alloc( stCoEpoll_t::_EPOLL_SIZE );
@@ -823,6 +864,7 @@ void co_eventloop( stCoEpoll_t *ctx,pfn_co_eventloop_t pfn,void *arg )
 
 
 		unsigned long long now = GetTickMS();
+		// 拿到所有的超时任务，放到timeout中
 		TakeAllTimeout( ctx->pTimeout,now,timeout );
 
 		stTimeoutItem_t *lp = timeout->head;
@@ -832,7 +874,7 @@ void co_eventloop( stCoEpoll_t *ctx,pfn_co_eventloop_t pfn,void *arg )
 			lp->bTimeout = true;
 			lp = lp->pNext;
 		}
-
+		//将状态转化为超时，然后合并到活跃队列，然后统一处理
 		Join<stTimeoutItem_t,stTimeoutItemLink_t>( active,timeout );
 
 		lp = active->head;
@@ -840,7 +882,8 @@ void co_eventloop( stCoEpoll_t *ctx,pfn_co_eventloop_t pfn,void *arg )
 		{
 
 			PopHead<stTimeoutItem_t,stTimeoutItemLink_t>( active );
-            if (lp->bTimeout && now < lp->ullExpireTime) 
+            //可能假超时，所以需要再放回去
+			if (lp->bTimeout && now < lp->ullExpireTime) 
 			{
 				int ret = AddTimeout(ctx->pTimeout, lp, now);
 				if (!ret) 
@@ -850,6 +893,7 @@ void co_eventloop( stCoEpoll_t *ctx,pfn_co_eventloop_t pfn,void *arg )
 					continue;
 				}
 			}
+			//每个协程机制，都会切进协程来完成对应的任务
 			if( lp->pfnProcess )
 			{
 				lp->pfnProcess( lp );
@@ -857,6 +901,7 @@ void co_eventloop( stCoEpoll_t *ctx,pfn_co_eventloop_t pfn,void *arg )
 
 			lp = active->head;
 		}
+		//如果用户有自定义的处理逻辑，就处理一下
 		if( pfn )
 		{
 			if( -1 == pfn( arg ) )
@@ -914,8 +959,13 @@ stCoRoutine_t *GetCurrThreadCo( )
 
 
 typedef int (*poll_pfn_t)(struct pollfd fds[], nfds_t nfds, int timeout);
+// 我认为就类似于epollwait函数，实现的是一种等待。他会epoll检测所有的任务。
+//如果有任务就绪，就会通过对应的协程函数将这个任务放进就绪任务队列。
+//然后等待当前协程苏醒之后，就可以将就绪的任务数量放回给上层。
+//上层从就绪任务队列中取出任务一个一个执行。
 int co_poll_inner( stCoEpoll_t *ctx,struct pollfd fds[], nfds_t nfds, int timeout, poll_pfn_t pollfunc)
 {
+	//如果没有超时时间，就执行默认的函数，但是调用的地方没有写对应的默认函数
     if (timeout == 0)
 	{
 		return pollfunc(fds, nfds, timeout);
@@ -935,6 +985,9 @@ int co_poll_inner( stCoEpoll_t *ctx,struct pollfd fds[], nfds_t nfds, int timeou
 	arg.fds = (pollfd*)calloc(nfds, sizeof(pollfd));
 	arg.nfds = nfds;
 
+	//nfds是需要监控的文件的数目。
+	//如果数量少于等于2个，就直接用栈上数组来保存即可
+	//如果大于两个的话，才会使用开辟堆上的内存来使用
 	stPollItem_t arr[2];
 	if( nfds < sizeof(arr) / sizeof(arr[0]) && !self->cIsShareStack)
 	{
@@ -953,9 +1006,10 @@ int co_poll_inner( stCoEpoll_t *ctx,struct pollfd fds[], nfds_t nfds, int timeou
 	//2. add epoll
 	for(nfds_t i=0;i<nfds;i++)
 	{
+		//记录相关信息
 		arg.pPollItems[i].pSelf = arg.fds + i;
 		arg.pPollItems[i].pPoll = &arg;
-
+		//事件触发的时候调用该函数
 		arg.pPollItems[i].pfnPrepare = OnPollPreparePfn;
 		struct epoll_event &ev = arg.pPollItems[i].stEvent;
 
@@ -965,6 +1019,7 @@ int co_poll_inner( stCoEpoll_t *ctx,struct pollfd fds[], nfds_t nfds, int timeou
 			ev.events = PollEvent2Epoll( fds[i].events );
 
 			int ret = co_epoll_ctl( epfd,EPOLL_CTL_ADD, fds[i].fd, &ev );
+			//如果说失败并且原因是权限不足，则回退并使用原始的poll方式
 			if (ret < 0 && errno == EPERM && nfds == 1 && pollfunc != NULL)
 			{
 				if( arg.pPollItems != arr )
@@ -981,7 +1036,8 @@ int co_poll_inner( stCoEpoll_t *ctx,struct pollfd fds[], nfds_t nfds, int timeou
 	}
 
 	//3.add timeout
-
+	//这一块将自己也放进了超时队列，这样的话，不论是任务就绪还是说超时没有数据返回，都会唤醒
+	//数据就位的话，会触发回调函数，从而唤醒协程。
 	unsigned long long now = GetTickMS();
 	arg.ullExpireTime = now + timeout;
 	int ret = AddTimeout( ctx->pTimeout,&arg,now );
@@ -1044,6 +1100,8 @@ stCoEpoll_t *co_get_epoll_ct()
 	}
 	return co_get_curr_thread_env()->pEpoll;
 }
+
+//未完成的hook本地变量
 struct stHookPThreadSpec_t
 {
 	stCoRoutine_t *co;
@@ -1054,15 +1112,20 @@ struct stHookPThreadSpec_t
 		size = 1024
 	};
 };
+
+//返回key对应的数据
 void *co_getspecific(pthread_key_t key)
 {
 	stCoRoutine_t *co = GetCurrThreadCo();
+	//如果不是协程或者说是主协程，就返回线程的本地数据就行了
 	if( !co || co->cIsMain )
 	{
 		return pthread_getspecific( key );
 	}
 	return co->aSpec[ key ].value;
 }
+
+//设置对应变量
 int co_setspecific(pthread_key_t key, const void *value)
 {
 	stCoRoutine_t *co = GetCurrThreadCo();
@@ -1084,19 +1147,24 @@ void co_disable_hook_sys()
 		co->cEnableSysHook = 0;
 	}
 }
+
+//判断是否使用了钩子功能
 bool co_is_enable_sys_hook()
 {
 	stCoRoutine_t *co = GetCurrThreadCo();
 	return ( co && co->cEnableSysHook );
 }
 
+//返回当前的协程本体，类似获取当前线程的函数
 stCoRoutine_t *co_self()
 {
 	return GetCurrThreadCo();
 }
 
+//一些协程使用的condition变量这些
 //co cond
 struct stCoCond_t;
+//双向链表？
 struct stCoCondItem_t 
 {
 	stCoCondItem_t *pPrev;
@@ -1105,11 +1173,14 @@ struct stCoCondItem_t
 
 	stTimeoutItem_t timeout;
 };
+//链表，记录着头和尾
 struct stCoCond_t
 {
 	stCoCondItem_t *head;
 	stCoCondItem_t *tail;
 };
+
+//信号处理回调函数，从超时项里拿出对应的协程，来恢复执行
 static void OnSignalProcessEvent( stTimeoutItem_t * ap )
 {
 	stCoRoutine_t *co = (stCoRoutine_t*)ap->pArg;
@@ -1117,6 +1188,7 @@ static void OnSignalProcessEvent( stTimeoutItem_t * ap )
 }
 
 stCoCondItem_t *co_cond_pop( stCoCond_t *link );
+//唤醒一个协程
 int co_cond_signal( stCoCond_t *si )
 {
 	stCoCondItem_t * sp = co_cond_pop( si );
@@ -1125,11 +1197,12 @@ int co_cond_signal( stCoCond_t *si )
 		return 0;
 	}
 	RemoveFromLink<stTimeoutItem_t,stTimeoutItemLink_t>( &sp->timeout );
-
+	//放到激活的任务队列中
 	AddTail( co_get_curr_thread_env()->pEpoll->pstActiveList,&sp->timeout );
 
 	return 0;
 }
+//将所有管理的协程都唤醒
 int co_cond_broadcast( stCoCond_t *si )
 {
 	for(;;)
@@ -1145,7 +1218,7 @@ int co_cond_broadcast( stCoCond_t *si )
 	return 0;
 }
 
-
+//调用这个函数之后，就会挂起当前协程，等待唤醒并执行对应的函数
 int co_cond_timedwait( stCoCond_t *link,int ms )
 {
 	stCoCondItem_t* psi = (stCoCondItem_t*)calloc(1, sizeof(stCoCondItem_t));
